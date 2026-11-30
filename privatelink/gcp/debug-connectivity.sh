@@ -141,7 +141,7 @@ if [[ $bootstraphost == *.glb.* ]]; then
 else
     privatezone=${bootstraphost#*.}
 fi
-sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com" | sort | xargs)
+sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com|;;" | sort | xargs)
 
 if [[ -z $nameservers ]]; then
     # shellcheck disable=SC2059
