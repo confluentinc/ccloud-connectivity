@@ -145,6 +145,16 @@ done
 customdns=${customdns# }
 
 bootstraphost=${bootstrap%%:*}
+# private DNS zone, computed as in terraform/privatelink.tf (local.hosted_zone):
+#   lkc-abc-xyz.us-west-2.aws.glb.confluent.cloud -> xyz.us-west-2.aws.confluent.cloud
+#   lkc-abc.xyz.us-west-2.aws.confluent.cloud     -> xyz.us-west-2.aws.confluent.cloud
+if [[ $bootstraphost == *.glb.* ]]; then
+    bootstraplabel=${bootstraphost%%.*}
+    privatezone="${bootstraplabel##*-}.${bootstraphost#*.}"
+    privatezone=${privatezone//glb./}
+else
+    privatezone=${bootstraphost#*.}
+fi
 sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com" | sort | xargs)
 
 if [[ -z $nameservers ]]; then
@@ -172,10 +182,10 @@ else
         "$customdns" \
         "${amazondns// /\", \"}"
     printf "    Private hosted zone \"%s\" is only answered by the Amazon-provided DNS; use it in %s,\n" \
-        "${bootstraphost#*.}" \
+        "$privatezone" \
         "$resolvconf"
     printf "    or forward \"%s\" from your nameserver to a Route 53 Resolver inbound endpoint.\n" \
-        "${bootstraphost#*.}"
+        "$privatezone"
     amzips=$(dig +short +time=2 +tries=1 @169.254.169.253 "$bootstraphost" 2>/dev/null | grep -Ev ".cloud|.com|;;" | sort | xargs)
     if [[ -n $amzips ]] && [[ $amzips == "${endpointmap[rr]}" ]]; then
         printf "    \"%s\" resolves correctly via 169.254.169.253 (\"%s\") but not via \"%s\" (\"%s\").\n" \

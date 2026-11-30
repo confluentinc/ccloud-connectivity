@@ -124,6 +124,16 @@ done
 customdns=${customdns# }
 
 bootstraphost=${bootstrap%%:*}
+# private DNS zone, computed as in terraform/privatelink.tf (local.hosted_zone):
+#   lkc-abc-xyz.us-west-2.aws.glb.confluent.cloud -> xyz.us-west-2.aws.confluent.cloud
+#   lkc-abc.xyz.us-west-2.aws.confluent.cloud     -> xyz.us-west-2.aws.confluent.cloud
+if [[ $bootstraphost == *.glb.* ]]; then
+    bootstraplabel=${bootstraphost%%.*}
+    privatezone="${bootstraplabel##*-}.${bootstraphost#*.}"
+    privatezone=${privatezone//glb./}
+else
+    privatezone=${bootstraphost#*.}
+fi
 sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com" | sort | xargs)
 
 if [[ -z $nameservers ]]; then
@@ -151,9 +161,9 @@ else
         "$customdns" \
         "$azuredns"
     printf "    Private DNS zone \"%s\" is only answered by the Azure-provided DNS; use it (VNET DNS servers: Default),\n" \
-        "${bootstraphost#*.}"
+        "$privatezone"
     printf "    or forward \"%s\" from your DNS server to %s or to an Azure DNS Private Resolver inbound endpoint.\n" \
-        "${bootstraphost#*.}" \
+        "$privatezone" \
         "$azuredns"
     providerips=$(dig +short +time=2 +tries=1 @"$azuredns" "$bootstraphost" 2>/dev/null | grep -Ev ".cloud|.com|;;" | sort | xargs)
     if [[ -n $providerips ]] && [[ $providerips == "${endpointmap[rr]}" ]]; then

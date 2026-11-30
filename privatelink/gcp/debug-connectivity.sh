@@ -131,6 +131,16 @@ done
 customdns=${customdns# }
 
 bootstraphost=${bootstrap%%:*}
+# private DNS zone, computed as in terraform/privatelink.tf (local.hosted_zone):
+#   lkc-abc-xyz.us-west-2.aws.glb.confluent.cloud -> xyz.us-west-2.aws.confluent.cloud
+#   lkc-abc.xyz.us-west-2.aws.confluent.cloud     -> xyz.us-west-2.aws.confluent.cloud
+if [[ $bootstraphost == *.glb.* ]]; then
+    bootstraplabel=${bootstraphost%%.*}
+    privatezone="${bootstraplabel##*-}.${bootstraphost#*.}"
+    privatezone=${privatezone//glb./}
+else
+    privatezone=${bootstraphost#*.}
+fi
 sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com" | sort | xargs)
 
 if [[ -z $nameservers ]]; then
@@ -158,10 +168,10 @@ else
         "$customdns" \
         "$gcpdns"
     printf "    Cloud DNS private zone \"%s\" is only answered through the metadata server; use it in %s,\n" \
-        "${bootstraphost#*.}" \
+        "$privatezone" \
         "$resolvconf"
     printf "    or forward \"%s\" from your DNS server to a Cloud DNS inbound server policy address in the VPC network.\n" \
-        "${bootstraphost#*.}"
+        "$privatezone"
     providerips=$(dig +short +time=2 +tries=1 @"$gcpdns" "$bootstraphost" 2>/dev/null | grep -Ev ".cloud|.com|;;" | sort | xargs)
     if [[ -n $providerips ]] && [[ $providerips == "${endpointmap[rr]}" ]]; then
         printf "    \"%s\" resolves correctly via %s (\"%s\") but not via \"%s\" (\"%s\").\n" \
