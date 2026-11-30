@@ -148,7 +148,7 @@ for namePort in $bootstrap $brokers; do
         # fuse bottom three domains by replacing two dots with dashes to
         # determine normalizedNamePort.
         if [[ $(echo "$namePort" | awk -F. '{print $(NF-2)}') == "glb" ]]; then
-          normalizedNamePort=${nameport}
+          normalizedNamePort=${namePort}
         else
           normalizedNamePort=$(echo "$namePort" | sed -E -e 's/\./-/' -e 's/\./-/')
         fi
