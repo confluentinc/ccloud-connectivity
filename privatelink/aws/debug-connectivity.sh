@@ -100,6 +100,104 @@ done
 fmt="%-5s %s\n"
 
 #
+# verify the local DNS resolver configuration
+#
+# Private hosted zones are only answered by the Amazon-provided DNS server
+# (Route 53 Resolver). A custom nameserver in /etc/resolv.conf that does not
+# forward to it resolves the cluster's names to nothing or to public answers,
+# which surfaces later as confusing CNAME / connectivity failures.
+#
+
+# print the IPv4 address at the base of a CIDR block plus two,
+# ie: 10.0.0.0/16 -> 10.0.0.2 (the VPC's Amazon-provided DNS server)
+cidr_plus_two() {
+    local a b c d n
+    IFS=. read -r a b c d <<< "${1%/*}"
+    n=$(( (a << 24) + (b << 16) + (c << 8) + d + 2 ))
+    printf '%d.%d.%d.%d' $(( (n >> 24) & 255 )) $(( (n >> 16) & 255 )) $(( (n >> 8) & 255 )) $(( n & 255 ))
+}
+
+resolvconf=${RESOLV_CONF:-/etc/resolv.conf}
+nameservers=$(awk '$1 == "nameserver" {print $2}' "$resolvconf" 2>/dev/null | xargs)
+# systemd-resolved points resolv.conf at a local stub; inspect its upstreams
+if [[ $nameservers == "127.0.0.53" ]] && [[ -r /run/systemd/resolve/resolv.conf ]]; then
+    resolvconf=/run/systemd/resolve/resolv.conf
+    nameservers=$(awk '$1 == "nameserver" {print $2}' "$resolvconf" | xargs)
+fi
+
+vpc=$(aws ec2 describe-vpc-endpoints \
+    --vpc-endpoint-ids "$endpoint" \
+    --query 'VpcEndpoints[0].VpcId' \
+    --output text 2>/dev/null)
+vpccidr=$(aws ec2 describe-vpcs \
+    --vpc-ids "$vpc" \
+    --query 'Vpcs[0].CidrBlock' \
+    --output text 2>/dev/null)
+amazondns="169.254.169.253 fd00:ec2::253"
+if [[ $vpccidr =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+    amazondns="$(cidr_plus_two "$vpccidr") $amazondns"
+fi
+
+customdns=""
+for ns in ${nameservers// /$IFS}; do
+    [[ " $amazondns " == *" $ns "* ]] || customdns="$customdns $ns"
+done
+customdns=${customdns# }
+
+bootstraphost=${bootstrap%%:*}
+# private DNS zone, computed as in terraform/privatelink.tf (local.hosted_zone):
+#   lkc-abc-xyz.us-west-2.aws.glb.confluent.cloud -> xyz.us-west-2.aws.confluent.cloud
+#   lkc-abc.xyz.us-west-2.aws.confluent.cloud     -> xyz.us-west-2.aws.confluent.cloud
+if [[ $bootstraphost == *.glb.* ]]; then
+    bootstraplabel=${bootstraphost%%.*}
+    privatezone="${bootstraplabel##*-}.${bootstraphost#*.}"
+    privatezone=${privatezone//glb./}
+else
+    privatezone=${bootstraphost#*.}
+fi
+sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com|;;" | sort | xargs)
+
+if [[ -z $nameservers ]]; then
+    # shellcheck disable=SC2059
+    printf "$fmt" "WARN" "dns resolver"
+    printf "    no nameserver found in %s; unable to verify DNS configuration\n\n" "$resolvconf"
+elif [[ -n ${endpointmap[rr]} ]] && [[ $sysips == "${endpointmap[rr]}" ]]; then
+    # resolution is correct, whichever resolver is in use
+    # shellcheck disable=SC2059
+    printf "$fmt" "OK" "dns resolver ($nameservers)"
+elif [[ -z $customdns ]]; then
+    # Amazon-provided DNS is in use; any record problem is reported below
+    # shellcheck disable=SC2059
+    printf "$fmt" "OK" "dns resolver ($nameservers)"
+else
+    if [[ -n ${endpointmap[rr]} ]]; then
+        # shellcheck disable=SC2059
+        printf "$fmt" "FAIL" "dns resolver ($nameservers)"
+    else
+        # shellcheck disable=SC2059
+        printf "$fmt" "WARN" "dns resolver ($nameservers)"
+    fi
+    printf "    %s uses nameserver(s) \"%s\", which is not the Amazon-provided DNS (\"%s\").\n" \
+        "$resolvconf" \
+        "$customdns" \
+        "${amazondns// /\", \"}"
+    printf "    Private hosted zone \"%s\" is only answered by the Amazon-provided DNS; use it in %s,\n" \
+        "$privatezone" \
+        "$resolvconf"
+    printf "    or forward \"%s\" from your nameserver to a Route 53 Resolver inbound endpoint.\n" \
+        "$privatezone"
+    amzips=$(dig +short +time=2 +tries=1 @169.254.169.253 "$bootstraphost" 2>/dev/null | grep -Ev ".cloud|.com|;;" | sort | xargs)
+    if [[ -n $amzips ]] && [[ $amzips == "${endpointmap[rr]}" ]]; then
+        printf "    \"%s\" resolves correctly via 169.254.169.253 (\"%s\") but not via \"%s\" (\"%s\").\n" \
+            "$bootstraphost" \
+            "$amzips" \
+            "$customdns" \
+            "$sysips"
+    fi
+    printf "\n"
+fi
+
+#
 # verify https path is functional
 #
 
@@ -151,7 +249,7 @@ for namePort in $bootstrap $brokers; do
         # fuse bottom three domains by replacing two dots with dashes to
         # determine normalizedNamePort.
         if [[ $(echo "$namePort" | awk -F. '{print $(NF-2)}') == "glb" ]]; then
-          normalizedNamePort=${nameport}
+          normalizedNamePort=${namePort}
         else
           normalizedNamePort=$(echo "$namePort" | sed -E -e 's/\./-/' -e 's/\./-/')
         fi

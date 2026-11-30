@@ -14,7 +14,10 @@ $ docker run --rm -it -v $HOME/.aws:/home/appuser/.aws vdesabou/ccloud-connectiv
 
 * The [debug-connectivity.sh](./debug-connectivity.sh) script runs commands
 that should be sent to Confluent Cloud support to assist with verification
-of Private Link Setup.
+of Private Link Setup. It also checks that the host resolves the cluster's
+private hosted zone through the Amazon-provided DNS (`169.254.169.253` or the
+VPC primary CIDR base plus two), and flags a custom nameserver in
+`/etc/resolv.conf` that does not forward to it.
 
 Note: you can also run the script using Docker:
 

@@ -98,6 +98,86 @@ endpointmap["rr"]=$(sort <<<"${allzonerecord[*]}" | xargs)
 fmt="%-5s %s\n"
 
 #
+# verify the local DNS resolver configuration
+#
+# Private DNS zones are only answered by the Azure-provided DNS
+# (168.63.129.16). A custom DNS server (in /etc/resolv.conf or on the VNET)
+# that does not forward to it resolves the cluster's names to nothing or to
+# public answers, which surfaces later as confusing CNAME / connectivity
+# failures.
+#
+
+resolvconf=${RESOLV_CONF:-/etc/resolv.conf}
+nameservers=$(awk '$1 == "nameserver" {print $2}' "$resolvconf" 2>/dev/null | xargs)
+# systemd-resolved points resolv.conf at a local stub; inspect its upstreams
+if [[ $nameservers == "127.0.0.53" ]] && [[ -r /run/systemd/resolve/resolv.conf ]]; then
+    resolvconf=/run/systemd/resolve/resolv.conf
+    nameservers=$(awk '$1 == "nameserver" {print $2}' "$resolvconf" | xargs)
+fi
+
+azuredns="168.63.129.16"
+
+customdns=""
+for ns in ${nameservers// /$IFS}; do
+    [[ " $azuredns " == *" $ns "* ]] || customdns="$customdns $ns"
+done
+customdns=${customdns# }
+
+bootstraphost=${bootstrap%%:*}
+# private DNS zone, computed as in terraform/privatelink.tf (local.hosted_zone):
+#   lkc-abc-xyz.us-west-2.aws.glb.confluent.cloud -> xyz.us-west-2.aws.confluent.cloud
+#   lkc-abc.xyz.us-west-2.aws.confluent.cloud     -> xyz.us-west-2.aws.confluent.cloud
+if [[ $bootstraphost == *.glb.* ]]; then
+    bootstraplabel=${bootstraphost%%.*}
+    privatezone="${bootstraplabel##*-}.${bootstraphost#*.}"
+    privatezone=${privatezone//glb./}
+else
+    privatezone=${bootstraphost#*.}
+fi
+sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com|;;" | sort | xargs)
+
+if [[ -z $nameservers ]]; then
+    # shellcheck disable=SC2059
+    printf "$fmt" "WARN" "dns resolver"
+    printf "    no nameserver found in %s; unable to verify DNS configuration\n\n" "$resolvconf"
+elif [[ -n ${endpointmap[rr]} ]] && [[ $sysips == "${endpointmap[rr]}" ]]; then
+    # resolution is correct, whichever resolver is in use
+    # shellcheck disable=SC2059
+    printf "$fmt" "OK" "dns resolver ($nameservers)"
+elif [[ -z $customdns ]]; then
+    # Azure-provided DNS is in use; any record problem is reported below
+    # shellcheck disable=SC2059
+    printf "$fmt" "OK" "dns resolver ($nameservers)"
+else
+    if [[ -n ${endpointmap[rr]} ]]; then
+        # shellcheck disable=SC2059
+        printf "$fmt" "FAIL" "dns resolver ($nameservers)"
+    else
+        # shellcheck disable=SC2059
+        printf "$fmt" "WARN" "dns resolver ($nameservers)"
+    fi
+    printf "    %s uses nameserver(s) \"%s\", which is not the Azure-provided DNS (\"%s\").\n" \
+        "$resolvconf" \
+        "$customdns" \
+        "$azuredns"
+    printf "    Private DNS zone \"%s\" is only answered by the Azure-provided DNS; use it (VNET DNS servers: Default),\n" \
+        "$privatezone"
+    printf "    or forward \"%s\" from your DNS server to %s or to an Azure DNS Private Resolver inbound endpoint.\n" \
+        "$privatezone" \
+        "$azuredns"
+    providerips=$(dig +short +time=2 +tries=1 @"$azuredns" "$bootstraphost" 2>/dev/null | grep -Ev ".cloud|.com|;;" | sort | xargs)
+    if [[ -n $providerips ]] && [[ $providerips == "${endpointmap[rr]}" ]]; then
+        printf "    \"%s\" resolves correctly via %s (\"%s\") but not via \"%s\" (\"%s\").\n" \
+            "$bootstraphost" \
+            "$azuredns" \
+            "$providerips" \
+            "$customdns" \
+            "$sysips"
+    fi
+    printf "\n"
+fi
+
+#
 # verify https path is functional
 #
 
@@ -148,7 +228,7 @@ for namePort in $bootstrap $brokers; do
         # fuse bottom three domains by replacing two dots with dashes to
         # determine normalizedNamePort.
         if [[ $(echo "$namePort" | awk -F. '{print $(NF-2)}') == "glb" ]]; then
-          normalizedNamePort=${nameport}
+          normalizedNamePort=${namePort}
         else
           normalizedNamePort=$(echo "$namePort" | sed -E -e 's/\./-/' -e 's/\./-/')
         fi
