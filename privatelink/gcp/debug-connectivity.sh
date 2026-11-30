@@ -105,6 +105,76 @@ endpointmap["rr"]=$(sort <<<"${allzonerecord[*]}" | xargs)
 fmt="%-5s %s\n"
 
 #
+# verify the local DNS resolver configuration
+#
+# Cloud DNS private zones are only answered through the metadata server
+# (169.254.169.254). A custom DNS server in /etc/resolv.conf
+# that does not forward to it resolves the cluster's names to nothing or to
+# public answers, which surfaces later as confusing CNAME / connectivity
+# failures.
+#
+
+resolvconf=${RESOLV_CONF:-/etc/resolv.conf}
+nameservers=$(awk '$1 == "nameserver" {print $2}' "$resolvconf" 2>/dev/null | xargs)
+# systemd-resolved points resolv.conf at a local stub; inspect its upstreams
+if [[ $nameservers == "127.0.0.53" ]] && [[ -r /run/systemd/resolve/resolv.conf ]]; then
+    resolvconf=/run/systemd/resolve/resolv.conf
+    nameservers=$(awk '$1 == "nameserver" {print $2}' "$resolvconf" | xargs)
+fi
+
+gcpdns="169.254.169.254"
+
+customdns=""
+for ns in ${nameservers// /$IFS}; do
+    [[ " $gcpdns " == *" $ns "* ]] || customdns="$customdns $ns"
+done
+customdns=${customdns# }
+
+bootstraphost=${bootstrap%%:*}
+sysips=$(dig +short "$bootstraphost" | grep -Ev ".cloud|.com" | sort | xargs)
+
+if [[ -z $nameservers ]]; then
+    # shellcheck disable=SC2059
+    printf "$fmt" "WARN" "dns resolver"
+    printf "    no nameserver found in %s; unable to verify DNS configuration\n\n" "$resolvconf"
+elif [[ -n ${endpointmap[rr]} ]] && [[ $sysips == "${endpointmap[rr]}" ]]; then
+    # resolution is correct, whichever resolver is in use
+    # shellcheck disable=SC2059
+    printf "$fmt" "OK" "dns resolver ($nameservers)"
+elif [[ -z $customdns ]]; then
+    # Google Cloud DNS (metadata server) is in use; any record problem is reported below
+    # shellcheck disable=SC2059
+    printf "$fmt" "OK" "dns resolver ($nameservers)"
+else
+    if [[ -n ${endpointmap[rr]} ]]; then
+        # shellcheck disable=SC2059
+        printf "$fmt" "FAIL" "dns resolver ($nameservers)"
+    else
+        # shellcheck disable=SC2059
+        printf "$fmt" "WARN" "dns resolver ($nameservers)"
+    fi
+    printf "    %s uses nameserver(s) \"%s\", which is not the Google Cloud DNS metadata server (\"%s\").\n" \
+        "$resolvconf" \
+        "$customdns" \
+        "$gcpdns"
+    printf "    Cloud DNS private zone \"%s\" is only answered through the metadata server; use it in %s,\n" \
+        "${bootstraphost#*.}" \
+        "$resolvconf"
+    printf "    or forward \"%s\" from your DNS server to a Cloud DNS inbound server policy address in the VPC network.\n" \
+        "${bootstraphost#*.}"
+    providerips=$(dig +short +time=2 +tries=1 @"$gcpdns" "$bootstraphost" 2>/dev/null | grep -Ev ".cloud|.com|;;" | sort | xargs)
+    if [[ -n $providerips ]] && [[ $providerips == "${endpointmap[rr]}" ]]; then
+        printf "    \"%s\" resolves correctly via %s (\"%s\") but not via \"%s\" (\"%s\").\n" \
+            "$bootstraphost" \
+            "$gcpdns" \
+            "$providerips" \
+            "$customdns" \
+            "$sysips"
+    fi
+    printf "\n"
+fi
+
+#
 # verify https path is functional
 #
 

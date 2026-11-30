@@ -34,6 +34,8 @@ You may use `debug-connectivity.sh` to verify the connectivity situation. Before
 
 We also assume that you've correctly setup `gcloud` CLI with proper permissions being granted (i.e, permission to list forwarding-rules). `debug-connectivity.sh` uses `gcloud` CLI to retrieve and check the information related to your `Private Service Connect` setup.
 
+`debug-connectivity.sh` also checks that the host resolves the cluster's Cloud DNS private zone through the metadata server (`169.254.169.254`), and flags a custom DNS server in `/etc/resolv.conf` that does not forward to it.
+
 Following shows example ouput of a successful validation:
 ```
 ./debug-connectivity.sh lkc-1n0nvv-6k0qeg.us-central1.gcp.glb.confluent.cloud:9092 EGV3ROSCJSJSMTIW cire-obelisk-2 projects/cc-prod/regions/us-central1/serviceAttachments/s-v1d3p-service-attachment-us-central1-a projects/cc-prod/regions/us-central1/serviceAttachments/s-v1d3p-service-attachment-us-central1-b   projects/cc-prod/regions/us-central1/serviceAttachments/s-v1d3p-service-attachment-us-central1-c
